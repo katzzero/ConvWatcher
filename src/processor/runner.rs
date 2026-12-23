@@ -33,6 +33,13 @@ pub async fn run_conversion<F, Fut>(
     let _ = deps.health_server.dequeue(&watcher_name, &file_name);
     info!("[Processor] Processing started: {}", file_name);
 
+    // Removes the partially written output if this future is dropped before
+    // the explicit cleanup paths run (e.g. aborted during shutdown drain).
+    let mut output_guard = PartialOutputGuard {
+        path: output_path,
+        armed: true,
+    };
+
     let timeout_secs = deps.timeout_secs();
     let timeout = deps.timeout();
     let result = match tokio::time::timeout(timeout, convert()).await {
@@ -67,6 +74,7 @@ pub async fn run_conversion<F, Fut>(
 
     match result {
         Ok(output) => {
+            output_guard.armed = false;
             info!("{} conversion succeeded: {}", op_label, file_name);
             let _ = deps.health_server.increment_processed(&watcher_name);
             let _ = deps
@@ -87,6 +95,7 @@ pub async fn run_conversion<F, Fut>(
             warn!("[Processor] Error discarded, continuing: {}", file_name);
             deps.error_logger.log(&msg, &file_name, op_label);
             cleanup_partial_output(output_path);
+            output_guard.armed = false;
             let _ = deps.health_server.increment_error(&watcher_name);
             let _ = deps
                 .health_server
@@ -161,6 +170,21 @@ fn error_summary(msg: &str) -> String {
         summary.push('…');
     }
     summary
+}
+
+/// Removes a partially written output on drop unless disarmed. Covers the
+/// paths where `run_conversion` is cancelled instead of returning normally.
+struct PartialOutputGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for PartialOutputGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            cleanup_partial_output(self.path);
+        }
+    }
 }
 
 fn cleanup_partial_output(path: &Path) {

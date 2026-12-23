@@ -168,6 +168,22 @@ impl ProgressReporter {
     }
 }
 
+/// Aborts the wrapped task on drop so a cancelled conversion does not leave
+/// the stderr reader running until the pipe closes.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn join(&mut self) {
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Executa um `Command` (ffmpeg) lendo stdout em streaming para progresso e
 /// drenando stderr em paralelo (evita deadlock). Retorna o `Output` com
 /// stdout/stderr acumulados para que o chamador ainda possa inspecionar o
@@ -195,7 +211,7 @@ pub async fn run_ffmpeg_with_progress(
         Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let stderr_bytes_clone = stderr_bytes.clone();
 
-    let stderr_handle = tokio::spawn(async move {
+    let mut stderr_handle = AbortOnDrop(tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             reporter_err.push_line("stderr", &line);
@@ -203,7 +219,7 @@ pub async fn run_ffmpeg_with_progress(
             b.extend_from_slice(line.as_bytes());
             b.push(b'\n');
         }
-    });
+    }));
 
     let mut stdout_buf = tokio::io::BufReader::new(stdout);
     let mut line = String::new();
@@ -221,7 +237,7 @@ pub async fn run_ffmpeg_with_progress(
         stdout_bytes.extend_from_slice(line.as_bytes());
     }
 
-    let _ = stderr_handle.await;
+    stderr_handle.join().await;
     let status = child.wait().await?;
 
     let stderr_final = Arc::try_unwrap(stderr_bytes)

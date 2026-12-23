@@ -392,7 +392,7 @@ async fn pdf_to_images(input: &Path, output: &Path, resolution: Option<u32>) -> 
     Ok(())
 }
 
-async fn analyze_pdf(input: &Path, _output: &Path) -> Result<()> {
+async fn analyze_pdf(input: &Path, output: &Path) -> Result<()> {
     let output_result = Command::new("pdfinfo")
         .kill_on_drop(true)
         .arg(input.as_os_str())
@@ -405,6 +405,10 @@ async fn analyze_pdf(input: &Path, _output: &Path) -> Result<()> {
         let stderr = String::from_utf8_lossy(&output_result.stderr);
         bail!("pdfinfo failed: {}", stderr);
     }
+
+    // Persist the report: otherwise the runner would report `done` for an
+    // empty file and the input would be consumed for nothing.
+    std::fs::write(output, &output_result.stdout)?;
     Ok(())
 }
 

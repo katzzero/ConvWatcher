@@ -219,6 +219,31 @@ pub async fn run_file_monitor(
         }
     }
 }
+/// Filesystem snapshot taken on a blocking thread: walking directories and
+/// stat-ing every file inside the async runtime would block a worker.
+struct ScannedFile {
+    path: PathBuf,
+    size: u64,
+    mtime: Option<SystemTime>,
+}
+
+fn snapshot_files(watch_dir: &Path) -> Vec<ScannedFile> {
+    collect_scan_files(watch_dir)
+        .into_iter()
+        .filter_map(|path| {
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some(ScannedFile {
+                path,
+                size: metadata.len(),
+                mtime: metadata.modified().ok(),
+            })
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn scan_directory(
     watch_dir: &Path,
@@ -239,7 +264,17 @@ async fn scan_directory(
         watch_dir.join(format!("{}.yml", config.name)),
     ];
 
-    for path in collect_scan_files(watch_dir) {
+    let scan_dir = watch_dir.to_path_buf();
+    let scanned = tokio::task::spawn_blocking(move || snapshot_files(&scan_dir))
+        .await
+        .unwrap_or_default();
+
+    for ScannedFile {
+        path,
+        size: current_size,
+        mtime: current_mtime,
+    } in scanned
+    {
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -249,26 +284,31 @@ async fn scan_directory(
         if config_yaml_paths.contains(&path) {
             let invalid_path = watch_dir.join(format!("{}.invalid", config.name));
             if invalid_path.exists() {
-                // Allow a corrected override to be retried: if the YAML changed
-                // after the marker was written, drop the latch and re-validate.
-                let config_mtime = path.metadata().and_then(|m| m.modified()).ok();
-                let marker_mtime = invalid_path.metadata().and_then(|m| m.modified()).ok();
-                let corrected = matches!(
-                    (config_mtime, marker_mtime),
-                    (Some(config), Some(marker)) if config > marker
-                );
+                // Allow a corrected override to be retried. The marker stores
+                // the rejected YAML's mtime: comparing with the marker's own
+                // mtime is unreliable on filesystems with coarse timestamps
+                // (a quick rewrite can land on the same timestamp).
+                let marker = std::fs::read_to_string(&invalid_path).unwrap_or_default();
+                let stored = marker.trim().parse::<u128>().ok();
+                let corrected = match (current_mtime, stored) {
+                    (Some(config), Some(rejected)) => config
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() > rejected)
+                        .unwrap_or(false),
+                    _ => {
+                        let marker_mtime = invalid_path.metadata().and_then(|m| m.modified()).ok();
+                        matches!(
+                            (current_mtime, marker_mtime),
+                            (Some(config), Some(marker)) if config > marker
+                        )
+                    }
+                };
                 if corrected {
                     let _ = std::fs::remove_file(&invalid_path);
                 } else {
                     continue;
                 }
             }
-
-            let metadata = match path.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let current_size = metadata.len();
 
             match file_states.get(&path) {
                 Some(&(first_seen, last_size)) => {
@@ -292,13 +332,6 @@ async fn scan_directory(
         {
             continue;
         }
-
-        let metadata = match path.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let current_size = metadata.len();
-        let current_mtime = metadata.modified().ok();
 
         // `input_file_action: none` leaves the source on disk. Remember its
         // signature so the next scan does not enqueue it again; if the file
@@ -568,7 +601,17 @@ fn create_invalid_marker(config_path: &Path, manifest: &WatchConfig) {
     let watch_dir = config_path.parent().unwrap_or(Path::new("."));
     let invalid_path = watch_dir.join(format!("{}.invalid", manifest.name));
 
-    if let Err(e) = std::fs::write(&invalid_path, "") {
+    // Store the rejected YAML's mtime so a correction is detected even when the
+    // rewrite happens within the filesystem timestamp resolution.
+    let rejected_mtime = config_path
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().to_string())
+        .unwrap_or_default();
+
+    if let Err(e) = std::fs::write(&invalid_path, rejected_mtime) {
         warn!("Failed to create invalid marker {:?}: {}", invalid_path, e);
     } else {
         warn!(
