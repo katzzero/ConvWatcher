@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Result};
-use log::{error, warn};
+use log::warn;
 use tokio::process::Command;
 
 use crate::config::watch::DocumentRule;
@@ -73,10 +73,15 @@ pub async fn process_document(
             ) {
                 Ok(p) => p,
                 Err(e2) => {
-                    error!(
-                        "Final output path generation failed for {}: {}; aborting",
-                        file_name, e2
-                    );
+                    super::runner::record_setup_failure(
+                        deps,
+                        &watcher_name,
+                        &file_name,
+                        &file_path,
+                        &input_file_action,
+                        &format!("Final output path generation failed: {}", e2),
+                    )
+                    .await;
                     return;
                 }
             }
@@ -101,7 +106,82 @@ pub async fn process_document(
     .await;
 }
 
+/// PDF engines a rule may name. The value is passed to pandoc as a program
+/// name, so a free-form string would be an execution primitive.
+const ALLOWED_PDF_ENGINES: &[&str] = &[
+    "weasyprint",
+    "wkhtmltopdf",
+    "xelatex",
+    "lualatex",
+    "pdflatex",
+    "tectonic",
+    "typst",
+    "prince",
+    "context",
+    "pdfroff",
+    "pagedjs-cli",
+];
+
+/// Pandoc options that can execute code or read arbitrary host files. They are
+/// rejected in watcher rules so a promoted override cannot turn a document
+/// conversion into code execution or data exfiltration.
+const FORBIDDEN_PANDOC_OPTIONS: &[&str] = &[
+    "--lua-filter",
+    "--filter",
+    "--pdf-engine",
+    "--pdf-engine-opt",
+    "--include-in-header",
+    "--include-before-body",
+    "--include-after-body",
+    "--metadata-file",
+    "--defaults",
+    "--data-dir",
+    "--template",
+    "--css",
+];
+
+fn validate_document_rule(rule: &DocumentRule) -> Result<()> {
+    for (label, value) in [("css", &rule.css), ("template", &rule.template)] {
+        if let Some(v) = value {
+            let p = Path::new(v);
+            if p.is_absolute() {
+                bail!("document {} '{}' must be a relative path", label, v);
+            }
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                bail!("document {} '{}' must not contain '..'", label, v);
+            }
+        }
+    }
+
+    if let Some(engine) = &rule.pdf_engine {
+        if !ALLOWED_PDF_ENGINES.contains(&engine.as_str()) {
+            bail!(
+                "document pdf_engine '{}' is not allowed (allowed: {})",
+                engine,
+                ALLOWED_PDF_ENGINES.join(", ")
+            );
+        }
+    }
+
+    if let Some(options) = &rule.options {
+        for opt in options {
+            let flag = opt.split('=').next().unwrap_or(opt);
+            let forbidden = FORBIDDEN_PANDOC_OPTIONS.contains(&flag)
+                || matches!(flag, "-F" | "-H" | "-B" | "-A" | "-d");
+            if forbidden {
+                bail!("document option '{}' is not allowed", opt);
+            }
+        }
+    }
+
+    Ok(())
+}
+
 async fn convert_document(input: &Path, output: &Path, rule: &DocumentRule) -> Result<()> {
+    validate_document_rule(rule)?;
+
     let mut cmd = Command::new("pandoc");
     cmd.kill_on_drop(true);
 
@@ -155,4 +235,85 @@ async fn convert_document(input: &Path, output: &Path, rule: &DocumentRule) -> R
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_rule() -> DocumentRule {
+        DocumentRule {
+            preset: "test".to_string(),
+            subfolder: None,
+            input_extensions: vec![".docx".into()],
+            output_ext: None,
+            toc: None,
+            toc_depth: None,
+            css: None,
+            template: None,
+            standalone: None,
+            metadata: None,
+            pdf_engine: None,
+            options: None,
+            output_name: None,
+        }
+    }
+
+    #[test]
+    fn document_rule_rejects_code_execution_options() {
+        for opt in [
+            "--lua-filter=/tmp/x.lua",
+            "--filter=evil",
+            "--pdf-engine=/bin/sh",
+            "--pdf-engine-opt=--shell-escape",
+            "--include-in-header=/etc/passwd",
+            "--template=/etc/passwd",
+            "--css=/etc/passwd",
+        ] {
+            let mut rule = base_rule();
+            rule.options = Some(vec![opt.to_string()]);
+            assert!(
+                validate_document_rule(&rule).is_err(),
+                "{opt} should be rejected"
+            );
+        }
+        for opt in ["-F", "-H", "-B", "-A", "-d"] {
+            let mut rule = base_rule();
+            rule.options = Some(vec![opt.to_string()]);
+            assert!(
+                validate_document_rule(&rule).is_err(),
+                "{opt} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn document_rule_accepts_safe_options() {
+        let mut rule = base_rule();
+        rule.options = Some(vec![
+            "--toc".to_string(),
+            "-V geometry:margin=2cm".to_string(),
+        ]);
+        assert!(validate_document_rule(&rule).is_ok());
+    }
+
+    #[test]
+    fn document_rule_rejects_untrusted_engine_and_paths() {
+        let mut rule = base_rule();
+        rule.pdf_engine = Some("/bin/sh".to_string());
+        assert!(validate_document_rule(&rule).is_err());
+
+        let mut rule = base_rule();
+        rule.template = Some("/etc/passwd".to_string());
+        assert!(validate_document_rule(&rule).is_err());
+
+        let mut rule = base_rule();
+        rule.css = Some("../outside.css".to_string());
+        assert!(validate_document_rule(&rule).is_err());
+
+        let mut rule = base_rule();
+        rule.pdf_engine = Some("weasyprint".to_string());
+        rule.template = Some("templates/report.html".to_string());
+        assert!(validate_document_rule(&rule).is_ok());
+    }
 }

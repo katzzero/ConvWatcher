@@ -215,7 +215,7 @@ global:
 
   # Intervalo de hot-reload: com que frequência o sistema re-scaneia
   # os arquivos de configuração em busca de mudanças.
-  # 0 = desabilita hot-reload.
+  # Deve ser > 0 (zero é rejeitado no startup).
   # Formato: <numero> + sufixo (s, m)
   # Default: 5m
   refresh_interval: 5m

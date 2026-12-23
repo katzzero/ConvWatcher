@@ -112,47 +112,71 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
         }
     }
 
-    // Then: apply keyword patterns
-    let sensitive_patterns = [
+    // Then: apply keyword patterns. Both `key=value` (CLI/log lines) and
+    // `key: value` (YAML) forms are handled. Longest keywords first so shorter
+    // ones do not partially match inside longer ones.
+    let sensitive_keywords = [
         "embedded_secret",
-        "secret=",
-        "password=",
-        "token=",
-        "api_key=",
-        "apikey=",
-        "credential=",
-        "auth=",
+        "auth_token",
+        "credential",
+        "password",
+        "api_key",
+        "apikey",
+        "secret",
+        "token",
+        "auth",
     ];
-    for pattern in &sensitive_patterns {
-        result = redact_pattern(&result, pattern);
+    for keyword in &sensitive_keywords {
+        result = redact_keyword(&result, keyword);
     }
 
     result
 }
 
-/// Redact a single pattern and its associated value from text.
-/// Pattern format: "keyword=" or just the keyword - replaces keyword and value with ***REDACTED***
-fn redact_pattern(text: &str, pattern: &str) -> String {
-    let mut result = String::new();
+/// Redact `keyword=value` / `keyword: value` occurrences (quoted values
+/// included), replacing the keyword, separator and value with the marker.
+fn redact_keyword(text: &str, keyword: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    let kw: Vec<char> = keyword.chars().collect();
+    let mut result = String::new();
     let mut i = 0;
 
     while i < chars.len() {
-        // Check if pattern matches at current position
-        if i + pattern.len() <= chars.len() {
-            let slice: String = chars[i..i + pattern.len()].iter().collect();
-            if slice == *pattern {
+        if chars[i..].starts_with(&kw) {
+            // The keyword must be followed by an optional spaces and '=' or ':'.
+            let mut j = i + kw.len();
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+            if j < chars.len() && (chars[j] == '=' || chars[j] == ':') {
                 result.push_str("***REDACTED***");
+                i = j + 1;
 
-                // Skip past the pattern and find the end of the value (until space, newline, or end)
-                i += pattern.len();
-
-                while i < chars.len() {
-                    let c = chars[i];
-                    if c == ' ' || c == '\n' || c == '"' || c == '\'' {
-                        break;
-                    }
+                // Skip spaces after the separator.
+                while i < chars.len() && chars[i] == ' ' {
                     i += 1;
+                }
+
+                if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+                    // Consume the whole quoted value, including the closing quote.
+                    let quote = chars[i];
+                    i += 1;
+                    while i < chars.len() {
+                        let c = chars[i];
+                        i += 1;
+                        if c == quote {
+                            break;
+                        }
+                    }
+                } else {
+                    // Consume the bare value up to a delimiter.
+                    while i < chars.len() {
+                        let c = chars[i];
+                        if c.is_whitespace() || c == ',' || c == '}' || c == ']' {
+                            break;
+                        }
+                        i += 1;
+                    }
                 }
                 continue;
             }
@@ -208,6 +232,29 @@ mod tests {
         let text = "File processed successfully";
         let redacted = redact(text, &[]);
         assert_eq!(text, redacted);
+    }
+
+    #[test]
+    fn test_redact_yaml_colon_values() {
+        for text in [
+            "auth_token: abc123",
+            "token: \"quoted-secret\"",
+            "password: 'single-quoted'",
+            "embedded_secret: plainvalue",
+        ] {
+            let redacted = redact(text, &[]);
+            assert!(
+                redacted.contains("***REDACTED***"),
+                "expected redaction for {text}, got {redacted}"
+            );
+            assert!(
+                !redacted.contains("abc123")
+                    && !redacted.contains("quoted-secret")
+                    && !redacted.contains("single-quoted")
+                    && !redacted.contains("plainvalue"),
+                "value leaked for {text}: {redacted}"
+            );
+        }
     }
 
     #[test]

@@ -166,8 +166,9 @@ pub async fn monitor_manager(
                     if let Err(e) = monitor::create_folders(cfg) {
                         warn!("Failed to create folders: {}", e);
                     }
-                    health_server.add_watcher_with_config(cfg).await;
                 }
+                // Replace the dashboard list so removed watchers disappear too.
+                health_server.sync_watchers_with_configs(&new_configs).await;
 
                 generation_tx = broadcast::channel::<()>(8).0;
                 current_handles = spawn_monitors(

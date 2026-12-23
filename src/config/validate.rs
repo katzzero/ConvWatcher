@@ -104,6 +104,12 @@ pub fn validate_config(global: &GlobalConfig, watchers: &[WatchConfig]) -> Resul
 
         // Validate subfolder names don't contain path separators
         for sf in &watcher.subfolders {
+            if sf.name.trim().is_empty() {
+                anyhow::bail!(
+                    "Watcher '{}': subfolder name must not be empty",
+                    watcher.name
+                );
+            }
             if sf.name.contains('/') || sf.name.contains('\\') || sf.name.contains("..") {
                 anyhow::bail!(
                     "Watcher '{}': subfolder name '{}' contains path separators or '..'",

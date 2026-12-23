@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Result};
-use log::{error, warn};
+use log::warn;
 use tokio::process::Command;
 
 use crate::config::watch::ImageRule;
@@ -90,10 +90,15 @@ pub async fn process_image(
             {
                 Ok(p) => p,
                 Err(e2) => {
-                    error!(
-                        "Final output path generation failed for {}: {}; aborting",
-                        file_name, e2
-                    );
+                    super::runner::record_setup_failure(
+                        deps,
+                        &watcher_name,
+                        &file_name,
+                        &file_path,
+                        &input_file_action,
+                        &format!("Final output path generation failed: {}", e2),
+                    )
+                    .await;
                     return;
                 }
             }

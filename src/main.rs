@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use log::{error, info, warn};
+#[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{broadcast, mpsc, Semaphore};
 
@@ -103,7 +104,7 @@ async fn run() -> Result<()> {
     // Setup logging after loading config (uses app_log_file from LogConfig)
     convwatcher::logs::setup_logging(
         &cli.level.to_string(),
-        Some(&global_config.log.app_log_file),
+        &global_config.log,
         cli.daemon,
         cli.no_daemon,
     )?;
@@ -343,14 +344,27 @@ async fn run() -> Result<()> {
         })
     };
 
+    #[cfg(unix)]
     let mut term_signal = signal(SignalKind::terminate())?;
+    #[cfg(unix)]
     let mut int_signal = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = term_signal.recv() => {
-            info!("SIGTERM received, shutting down");
+
+    #[cfg(unix)]
+    let shutdown_signal = async {
+        tokio::select! {
+            _ = term_signal.recv() => "SIGTERM",
+            _ = int_signal.recv() => "SIGINT",
         }
-        _ = int_signal.recv() => {
-            info!("SIGINT received, shutting down");
+    };
+    #[cfg(not(unix))]
+    let shutdown_signal = async {
+        let _ = tokio::signal::ctrl_c().await;
+        "Ctrl+C"
+    };
+
+    tokio::select! {
+        signal = shutdown_signal => {
+            info!("{} received, shutting down", signal);
         }
         _ = &mut mgmt_handle => {
             info!("Monitor manager exited");

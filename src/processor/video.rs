@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Result};
-use log::{error, warn};
+use log::warn;
 use tokio::process::Command;
 
 use crate::config::watch::VideoRule;
@@ -72,10 +72,15 @@ pub async fn process_video(
             {
                 Ok(p) => p,
                 Err(e2) => {
-                    error!(
-                        "Final output path generation failed for {}: {}; aborting",
-                        file_name, e2
-                    );
+                    super::runner::record_setup_failure(
+                        deps,
+                        &watcher_name,
+                        &file_name,
+                        &file_path,
+                        &input_file_action,
+                        &format!("Final output path generation failed: {}", e2),
+                    )
+                    .await;
                     return;
                 }
             }
@@ -235,26 +240,32 @@ async fn convert_video(
     }
 
     if rule.check_duration.unwrap_or(true) {
-        let input_duration = get_video_duration(input, ffprobe_path).await.unwrap_or(0.0);
-        let output_duration = get_video_duration(output, ffprobe_path)
-            .await
-            .unwrap_or(0.0);
-
+        // Reuse the probe done before ffmpeg instead of running ffprobe twice.
+        let input_duration = duration_s.unwrap_or(0.0);
         if input_duration == 0.0 {
             warn!(
                 "Could not determine input duration for {:?}; skipping duration check",
                 input
             );
-        }
-        if input_duration > 0.0
-            && output_duration < input_duration * rule.min_duration_ratio.unwrap_or(0.9)
-        {
-            bail!(
-                "Duration mismatch: input={:.1}s output={:.1}s (min ratio: {:.2})",
-                input_duration,
-                output_duration,
-                rule.min_duration_ratio.unwrap_or(0.9)
+        } else if !std::path::Path::new(ffprobe_path).is_file() {
+            // Keep parity with the startup warning: without ffprobe the check
+            // is skipped, not turned into a guaranteed conversion failure.
+            warn!(
+                "ffprobe not available at '{}'; skipping duration check",
+                ffprobe_path
             );
+        } else {
+            let output_duration = get_video_duration(output, ffprobe_path)
+                .await
+                .unwrap_or(0.0);
+            if output_duration < input_duration * rule.min_duration_ratio.unwrap_or(0.9) {
+                bail!(
+                    "Duration mismatch: input={:.1}s output={:.1}s (min ratio: {:.2})",
+                    input_duration,
+                    output_duration,
+                    rule.min_duration_ratio.unwrap_or(0.9)
+                );
+            }
         }
     }
 

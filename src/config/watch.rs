@@ -140,6 +140,23 @@ impl<'de> Deserialize<'de> for WatchType {
                     bad
                 )));
             }
+            if let Some(mapping) = value.as_mapping() {
+                let unknown = mapping
+                    .keys()
+                    .filter(|k| **k != rules_key)
+                    .map(|k| match k {
+                        serde_yaml::Value::String(s) => s.clone(),
+                        _ => "non-string key".to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                if !unknown.is_empty() {
+                    return Err(D::Error::custom(format!(
+                        "unknown field(s) `{}` under watcher type `{}` (valid: `rules`)",
+                        unknown.join(", "),
+                        key_str
+                    )));
+                }
+            }
             let rules = value.get(&rules_key).ok_or_else(|| {
                 D::Error::custom(format!(
                     "watcher type `{}` requires a `rules` list",

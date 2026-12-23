@@ -172,6 +172,15 @@ impl HealthServer {
         watchers.push(info);
     }
 
+    /// Replace the watcher list with exactly `configs` (hot-reload). Unlike
+    /// repeated `add_watcher_with_config`, this also drops watchers that were
+    /// removed from the configuration.
+    pub async fn sync_watchers_with_configs(&self, configs: &[WatchConfig]) {
+        let infos: Vec<WatcherInfo> = configs.iter().map(watcher_info_from_config).collect();
+        let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        *watchers = infos;
+    }
+
     pub fn increment_processed(&self, _watcher: &str) -> Result<()> {
         self.processed.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -566,7 +575,18 @@ fn read_tail(path: &str, max_lines: usize) -> Result<String> {
     file.seek(SeekFrom::End(-(read_size as i64)))?;
 
     let mut buf = vec![0u8; read_size];
-    file.read_exact(&mut buf)?;
+    // Tolerate truncation/rotation between `metadata` and the read: return what
+    // was actually read instead of failing the whole endpoint with a 500.
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    buf.truncate(filled);
 
     let content = String::from_utf8_lossy(&buf);
     let lines: Vec<&str> = content.lines().collect();

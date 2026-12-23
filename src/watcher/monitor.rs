@@ -233,8 +233,11 @@ async fn scan_directory(
     processing_files: &Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     config_dir: &Path,
 ) {
-    let config_yaml_name = format!("{}.yaml", config.name);
-    let config_yaml_path = watch_dir.join(&config_yaml_name);
+    // Mirror the embedded scanner, which accepts both .yaml and .yml.
+    let config_yaml_paths = [
+        watch_dir.join(format!("{}.yaml", config.name)),
+        watch_dir.join(format!("{}.yml", config.name)),
+    ];
 
     for path in collect_scan_files(watch_dir) {
         let file_name = path
@@ -243,7 +246,7 @@ async fn scan_directory(
             .unwrap_or("")
             .to_string();
 
-        if path == config_yaml_path {
+        if config_yaml_paths.contains(&path) {
             let invalid_path = watch_dir.join(format!("{}.invalid", config.name));
             if invalid_path.exists() {
                 // Allow a corrected override to be retried: if the YAML changed
@@ -345,6 +348,10 @@ async fn scan_directory(
                         watcher_name,
                         global_config.input_file_action.clone(),
                     ) {
+                        // Register in the dashboard queue BEFORE handing the job
+                        // over: once `send` completes a worker may already run
+                        // (and dequeue) it, leaving a stale queue entry forever.
+                        let _ = health_server.enqueue(watcher_name, &file_name);
                         // BACKPRESSURE-01: use timeout when sending job
                         match tokio::time::timeout(Duration::from_secs(5), tx.send(job)).await {
                             Ok(Ok(_)) => {
@@ -355,9 +362,9 @@ async fn scan_directory(
                                     processed_files
                                         .insert(path.clone(), (current_size, current_mtime));
                                 }
-                                let _ = health_server.enqueue(watcher_name, &file_name);
                             }
                             Ok(Err(_)) => {
+                                let _ = health_server.dequeue(watcher_name, &file_name);
                                 error!("Failed to send job to job queue");
                                 processing_files
                                     .lock()
@@ -368,6 +375,7 @@ async fn scan_directory(
                             }
                             Err(_) => {
                                 // Timeout sending job - backpressure issue
+                                let _ = health_server.dequeue(watcher_name, &file_name);
                                 warn!("Timeout sending job for {} - dropping", file_name);
                                 processing_files
                                     .lock()

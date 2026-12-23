@@ -108,6 +108,33 @@ pub async fn run_conversion<F, Fut>(
         .clear_processing(&watcher_name, &file_name);
 }
 
+/// Bookkeeping for a job that fails before the conversion starts (e.g. no free
+/// output path). Without it the input stays in the watch folder and is retried
+/// forever on every scan cycle, with no `.error` marker and no history entry.
+pub async fn record_setup_failure(
+    deps: &ProcessorDeps,
+    watcher_name: &str,
+    file_name: &str,
+    file_path: &Path,
+    input_file_action: &InputFileAction,
+    msg: &str,
+) {
+    error!("{}", msg);
+    deps.error_logger.log(msg, file_name, "setup");
+    let _ = deps.health_server.increment_error(watcher_name);
+    let _ = deps
+        .health_server
+        .add_history(ConversionRecord {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            watcher: watcher_name.to_string(),
+            file: file_name.to_string(),
+            status: "error".to_string(),
+            output: error_summary(msg),
+        })
+        .await;
+    crate::utils::path::handle_input_file(file_path, input_file_action, false);
+}
+
 fn error_summary(msg: &str) -> String {
     const MAX: usize = 1000;
     const KEEP_LINES: usize = 8;

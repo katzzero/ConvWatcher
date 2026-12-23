@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Result};
-use log::{error, warn};
+use log::warn;
 use tokio::process::Command;
 
 use crate::config::watch::{PdfMode, PdfQuality, PdfRule};
@@ -68,10 +68,15 @@ pub async fn process_pdf(
             match OutputNamer::generate_with_counter(&output_folder_path, &base_name, "pdf", ext) {
                 Ok(p) => p,
                 Err(e2) => {
-                    error!(
-                        "Final output path generation failed for {}: {}; aborting",
-                        file_name, e2
-                    );
+                    super::runner::record_setup_failure(
+                        deps,
+                        &watcher_name,
+                        &file_name,
+                        &file_path,
+                        &input_file_action,
+                        &format!("Final output path generation failed: {}", e2),
+                    )
+                    .await;
                     return;
                 }
             }
@@ -254,6 +259,55 @@ async fn linearize_pdf(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Temporary file with the owner-only permissions, removed on drop (including
+/// error and cancellation paths). Used to keep PDF passwords out of argv,
+/// where any local user could read them via `ps` or `/proc/<pid>/cmdline`.
+struct SecretFile(std::path::PathBuf);
+
+impl std::ops::Deref for SecretFile {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for SecretFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_secret_file(contents: &str) -> Result<SecretFile> {
+    use std::io::Write;
+
+    let path = std::env::temp_dir().join(format!(
+        "cw-qpdf-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(contents.as_bytes())?;
+    file.flush()?;
+    Ok(SecretFile(path))
+}
+
+fn reject_multiline_password(pw: &str) -> Result<()> {
+    if pw.contains('\n') || pw.contains('\r') {
+        bail!("PDF password must not contain newlines");
+    }
+    Ok(())
+}
+
 async fn encrypt_pdf(input: &Path, output: &Path, password: &Option<String>) -> Result<()> {
     let pw = password
         .as_deref()
@@ -261,13 +315,16 @@ async fn encrypt_pdf(input: &Path, output: &Path, password: &Option<String>) -> 
         .ok_or_else(|| {
             anyhow::anyhow!("PDF encrypt requires a non-empty `password` in the rule")
         })?;
+    reject_multiline_password(pw)?;
+
+    // qpdf expands `@file` line by line as command-line arguments, so the
+    // passwords never appear in the process list.
+    let secret = write_secret_file(&format!("{}\n{}\n256\n", pw, pw))?;
 
     let output_result = Command::new("qpdf")
         .kill_on_drop(true)
         .arg("--encrypt")
-        .arg(pw)
-        .arg(pw)
-        .arg("256")
+        .arg(format!("@{}", secret.display()))
         .arg("--")
         .arg(input.as_os_str())
         .arg(output.as_os_str())
@@ -287,8 +344,12 @@ async fn decrypt_pdf(input: &Path, output: &Path, password: &Option<String>) -> 
     let mut cmd = Command::new("qpdf");
     cmd.kill_on_drop(true);
     cmd.arg("--decrypt");
-    if let Some(pw) = password {
-        cmd.arg(format!("--password={}", pw));
+    let mut _secret: Option<SecretFile> = None;
+    if let Some(pw) = password.as_deref().filter(|p| !p.is_empty()) {
+        reject_multiline_password(pw)?;
+        let file = write_secret_file(&format!("{}\n", pw))?;
+        cmd.arg(format!("--password-file={}", file.display()));
+        _secret = Some(file);
     }
     cmd.arg(input.as_os_str())
         .arg(output.as_os_str())

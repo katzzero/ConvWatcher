@@ -76,6 +76,7 @@ pub fn load_config(
         fs::read_to_string(&path).with_context(|| format!("Cannot read {}", path.display()))?;
 
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct ConfigFile {
         global: Option<GlobalConfig>,
         watchers: Vec<WatchConfig>,

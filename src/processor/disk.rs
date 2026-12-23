@@ -123,15 +123,22 @@ pub async fn disk_space_monitor(
     let interval = tokio::time::Duration::from_secs(config.check_interval_s);
     let mut ticker = tokio::time::interval(interval);
 
+    // Check each folder in exactly one role: passing (folder, folder) with both
+    // flags enabled would run the same `df` twice per folder.
+    let mut output_only = config.clone();
+    output_only.check_watch = false;
+    let mut watch_only = config.clone();
+    watch_only.check_output = false;
+
     loop {
         ticker.tick().await;
 
         for folder in &output_folders {
-            check_disk_space(folder, folder, &config).await;
+            check_disk_space(folder, folder, &output_only).await;
         }
 
         for folder in &watch_folders {
-            check_disk_space(folder, folder, &config).await;
+            check_disk_space(folder, folder, &watch_only).await;
         }
     }
 }
