@@ -20,7 +20,7 @@ chrono = "0.4"
 tiny_http = "0.12"
 anyhow = "1.0"
 subtle = "2"
-rand = "0.8"
+rand = "0.10"
 
 [profile.release]
 opt-level = 3
