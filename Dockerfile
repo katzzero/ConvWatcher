@@ -2,7 +2,7 @@
 
 ARG TARGETARCH
 
-FROM rust:1.95-alpine AS builder
+FROM rust:1.100-alpine AS builder
 
 RUN apk add --no-cache musl-dev pkgconfig
 
@@ -27,7 +27,7 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then \
     cargo build --release -j${CARGO_JOBS:-$(nproc)} --target "$T" && \
     cp target/"$T"/release/convwatcher /convwatcher
 
-FROM ubuntu:24.04 AS ffmpeg-builder-arm64
+FROM ubuntu:26.04 AS ffmpeg-builder-arm64
 
 ARG FFMPEG_JOBS
 
@@ -98,7 +98,7 @@ RUN git clone --depth 1 --branch 7.1 https://github.com/nyanmisaka/ffmpeg-rockch
     find /usr/lib/aarch64-linux-gnu/ -maxdepth 1 -name '*.so*' -type f -exec cp {} /so-export/ \; && \
     rm -rf /tmp/ffmpeg
 
-FROM ubuntu:24.04 AS runtime-arm64
+FROM ubuntu:26.04 AS runtime-arm64
 
 COPY --from=ffmpeg-builder-arm64 /so-export/*.so* /usr/lib/aarch64-linux-gnu/
 COPY --from=ffmpeg-builder-arm64 /usr/bin/ffmpeg /usr/bin/ffmpeg
@@ -121,7 +121,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get remove -y build-essential python3-dev && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
-FROM ubuntu:24.04 AS ffmpeg-builder-amd64
+FROM ubuntu:26.04 AS ffmpeg-builder-amd64
 
 ARG FFMPEG_JOBS
 
@@ -187,7 +187,7 @@ RUN git clone --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/
     find /usr/lib/x86_64-linux-gnu/ -maxdepth 1 -name '*.so*' -type f -exec cp {} /so-export/ \; && \
     rm -rf /tmp/ffmpeg
 
-FROM ubuntu:24.04 AS runtime-amd64
+FROM ubuntu:26.04 AS runtime-amd64
 
 COPY --from=ffmpeg-builder-amd64 /so-export/*.so* /usr/lib/x86_64-linux-gnu/
 COPY --from=ffmpeg-builder-amd64 /usr/bin/ffmpeg /usr/bin/ffmpeg

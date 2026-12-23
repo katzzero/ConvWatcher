@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use log::info;
-use rand::Rng;
+use rand::rngs::SysRng;
+use rand::TryRng;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -26,10 +27,11 @@ const SECURE_FILE_MODE: u32 = 0o600;
 const SECURE_DIR_MODE: u32 = 0o700;
 /// Generate a cryptographically random embedded_secret (64 hex chars).
 fn generate_secret() -> String {
-    let mut rng = rand::rngs::OsRng;
-    (0..32)
-        .map(|_| format!("{:02x}", rng.gen::<u8>()))
-        .collect()
+    let mut bytes = [0u8; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("OS random source unavailable");
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 #[cfg(unix)]

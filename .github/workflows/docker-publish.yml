@@ -26,7 +26,7 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       # actions/checkout@v4 -> 11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       # rustsec/audit-check@v2 -> 69366f33c96575abad1ee0dba8212993eecbe998 (branch v2, sem tag v2 publicada)
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998
         with:
@@ -36,7 +36,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     steps:
       # actions/checkout@v4 -> 11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check formatting
         run: cargo fmt --check
       - name: Run clippy
@@ -58,19 +58,19 @@ jobs:
     steps:
       # actions/checkout@v4 -> 11d5960a326750d5838078e36cf38b85af677262
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       # docker/setup-qemu-action@v3 -> c7c53464625b32c7a7e944ae62b3e17d2b600130
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
 
       # docker/setup-buildx-action@v3 -> 8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
       # docker/login-action@v3 -> c94ce9fb468520275223c153574b00df6fe4bcc9
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ${{ env.REGISTRY_GHCR }}
           username: ${{ github.actor }}
@@ -78,7 +78,7 @@ jobs:
 
       # docker/login-action@v3 -> c94ce9fb468520275223c153574b00df6fe4bcc9
       - name: Log in to Docker Hub
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
@@ -86,7 +86,7 @@ jobs:
       # docker/metadata-action@v5 -> c299e40c65443455700f0fdfc63efafe5b349051
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: |
             ${{ env.REGISTRY_GHCR }}/${{ github.repository_owner }}/convwatcher
@@ -98,7 +98,7 @@ jobs:
 
       # docker/build-push-action@v6 -> 10e90e3645eae34f1e60eeb005ba3a3d33f178e8
       - name: Build and push
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
           file: Dockerfile
@@ -118,9 +118,9 @@ jobs:
       packages: read
     steps:
       # actions/checkout@v4 -> 11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       # docker/login-action@v3 -> c94ce9fb468520275223c153574b00df6fe4bcc9
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ${{ env.REGISTRY_GHCR }}
           username: ${{ github.actor }}

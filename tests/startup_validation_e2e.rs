@@ -3,17 +3,10 @@
 use std::time::{Duration, Instant};
 
 fn convwatcher_bin() -> Option<std::path::PathBuf> {
-    let mut p = std::env::current_exe().unwrap();
-    p.pop();
-    p.pop();
-    p.push("convwatcher");
-    if p.exists() {
-        return Some(p);
-    }
-    if std::env::var("CI").is_ok() {
-        panic!("convwatcher binary is required in CI (build it before running tests)");
-    }
-    None
+    // Cargo builds the binary for integration tests and exports its path at
+    // compile time; deriving it from current_exe is brittle.
+    let p = std::path::PathBuf::from(env!("CARGO_BIN_EXE_convwatcher"));
+    p.exists().then_some(p)
 }
 
 fn write_presets(config_dir: &std::path::Path) {
