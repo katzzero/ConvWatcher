@@ -115,6 +115,7 @@ pub async fn process_image(
         file_path,
         &output_path,
         input_file_action,
+        &[],
         "image",
         || async move {
             convert_image(&input_path, &output_path_clone, &rule_clone, ffmpeg_path).await?;

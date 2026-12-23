@@ -21,6 +21,7 @@ pub async fn run_conversion<F, Fut>(
     file_path: PathBuf,
     output_path: &Path,
     input_file_action: InputFileAction,
+    extra_inputs: &[PathBuf],
     op_label: &'static str,
     convert: F,
 ) where
@@ -64,6 +65,9 @@ pub async fn run_conversion<F, Fut>(
                 })
                 .await;
             crate::utils::path::handle_input_file(&file_path, &input_file_action, false);
+            for extra in extra_inputs {
+                crate::utils::path::handle_input_file(extra, &input_file_action, false);
+            }
             info!("[Processor] Job finished: {}", file_name);
             let _ = deps
                 .health_server
@@ -88,6 +92,9 @@ pub async fn run_conversion<F, Fut>(
                 })
                 .await;
             crate::utils::path::handle_input_file(&file_path, &input_file_action, true);
+            for extra in extra_inputs {
+                crate::utils::path::handle_input_file(extra, &input_file_action, true);
+            }
         }
         Err(e) => {
             let msg = format!("{} conversion failed: {}", op_label, e);
@@ -108,6 +115,9 @@ pub async fn run_conversion<F, Fut>(
                 })
                 .await;
             crate::utils::path::handle_input_file(&file_path, &input_file_action, false);
+            for extra in extra_inputs {
+                crate::utils::path::handle_input_file(extra, &input_file_action, false);
+            }
         }
     }
 

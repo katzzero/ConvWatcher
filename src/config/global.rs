@@ -55,6 +55,9 @@ fn default_input_action() -> InputFileAction {
 fn default_timeout_s() -> u64 {
     3600
 }
+fn default_merge_timeout() -> u64 {
+    3600
+}
 fn default_embedded_scan_interval() -> u64 {
     // Default: scan for embedded overrides every 10 seconds.
     // Set to 0 to disable embedded config scanning.
@@ -257,6 +260,15 @@ pub struct GlobalConfig {
 
     #[serde(default = "default_timeout_s", alias = "timeout")]
     pub timeout_s: u64,
+
+    /// How long a `<group><n>…<end>` merge batch may wait for missing files
+    /// before being marked as error.
+    #[serde(
+        default = "default_merge_timeout",
+        alias = "merge_timeout",
+        deserialize_with = "deserialize_duration_s"
+    )]
+    pub merge_timeout_s: u64,
 }
 
 impl Default for GlobalConfig {
@@ -277,6 +289,7 @@ impl Default for GlobalConfig {
             history: default_history(),
             input_file_action: default_input_action(),
             timeout_s: default_timeout_s(),
+            merge_timeout_s: default_merge_timeout(),
         }
     }
 }

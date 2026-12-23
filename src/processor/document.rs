@@ -97,6 +97,7 @@ pub async fn process_document(
         file_path,
         &output_path_for_cleanup,
         input_file_action,
+        &[],
         "document",
         || async move {
             convert_document(&input_path, &output_path, rule).await?;

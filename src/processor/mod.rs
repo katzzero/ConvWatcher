@@ -103,5 +103,24 @@ pub async fn process_one(deps: ProcessorDeps, job: ConversionJob) {
             )
             .await;
         }
+        MatchedRule::PdfMerge {
+            ref rule,
+            ref group,
+            ref files,
+        } => {
+            pdf::process_pdf_merge(
+                job.watcher_name.clone(),
+                job.file_name.clone(),
+                job.file_path.clone(),
+                rule,
+                group,
+                files,
+                &job.output_folder,
+                &job.watch_folder,
+                &deps,
+                action,
+            )
+            .await;
+        }
     }
 }

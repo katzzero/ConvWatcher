@@ -11,6 +11,13 @@ pub enum MatchedRule {
     Pdf(PdfRule),
     Document(DocumentRule),
     Custom(CustomRule),
+    /// A completed `<group><n>…<end>` batch: all PDFs in sequence order (the
+    /// End file last), merged into a single output.
+    PdfMerge {
+        rule: PdfRule,
+        group: String,
+        files: Vec<PathBuf>,
+    },
 }
 
 #[derive(Clone)]
@@ -22,4 +29,7 @@ pub struct ConversionJob {
     pub output_folder: String,
     pub watch_folder: String,
     pub input_file_action: InputFileAction,
+    /// Extra inputs consumed together with `file_path` (merge batches). They
+    /// are reserved while the job runs and released when it finishes.
+    pub related_paths: Vec<PathBuf>,
 }

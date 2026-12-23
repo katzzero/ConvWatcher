@@ -104,6 +104,7 @@ pub async fn process_video(
         file_path,
         &output_path_for_cleanup,
         input_file_action,
+        &[],
         "video",
         move || async move {
             convert_video(

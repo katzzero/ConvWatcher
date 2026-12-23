@@ -92,6 +92,7 @@ pub async fn process_external(
         file_path,
         &output_path_for_cleanup,
         input_file_action,
+        &[],
         "external",
         || async move {
             execute_custom(&input_path, &output_path, output_folder, &fname, rule).await?;

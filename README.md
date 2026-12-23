@@ -226,6 +226,7 @@ watchers:
 | `healthcheck.bind_address` | string | não | `127.0.0.1` | Endereço de bind (use `0.0.0.0` só com auth/rede confiável) |
 | `healthcheck.auth_password` | string | não | `""` | Senha do dashboard; vazia desliga a auth. `auth_token` ainda é aceito como alias |
 | `timeout` | string/int | não | `3600s` | Timeout por conversão |
+| `merge_timeout` | string/int | não | `3600s` | Tempo máximo que um lote de merge (`->merge/`) espera por membros faltantes |
 | `input_file_action` | enum | não | `mark` | Pós-processamento do input: `mark`, `delete`, `none` |
 | `disk_space.check_interval` | string (duração) | não | `60s` | Intervalo de verificação de disco |
 | `disk_space.threshold` | string/int | não | `500` | Limiar de espaço livre (MB, Gb, %) |
@@ -425,6 +426,27 @@ rules:
 | `encrypt` | QPDF | Password-protect |
 | `decrypt` | QPDF | Remove password |
 | `analyze` | pdfinfo | Extract metadata |
+
+### PDF merge batches
+
+`mode: merge` is handled by the monitor as a batch protocol, not as a
+per-file job. Put files in a `->merge/` subfolder, named
+`<project><n>[-<label>].<ext>`, and close the batch with an `<End>` file:
+
+```
+->merge/a1-contract.pdf
+->merge/a2-attachment.pdf
+->merge/a3-End.pdf
+```
+
+- The project is the leading letter (`a`, `m`, …); the number is the sequence.
+- The End file is the last piece and is merged too.
+- Nothing runs until the End file is stable. The batch is merged in numeric
+  order once every index `1..=N` is present (End = N).
+- A missing member is retried until `merge_timeout` (default 1h), then every
+  input is marked `.error`.
+- All inputs are consumed together by `input_file_action`.
+- One batch per project at a time.
 
 ---
 

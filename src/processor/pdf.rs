@@ -92,6 +92,7 @@ pub async fn process_pdf(
         file_path,
         &output_path_for_cleanup,
         input_file_action,
+        &[],
         "pdf",
         || async move {
             dispatch_pdf_mode(&input_path, &output_path, rule).await?;
@@ -99,6 +100,114 @@ pub async fn process_pdf(
         },
     )
     .await;
+}
+
+/// Merge a completed `<group><n>…<end>` batch into a single PDF.
+///
+/// The files arrive in sequence order (the End file last). The End file is the
+/// primary input; the others are consumed together by the runner.
+#[allow(clippy::too_many_arguments)]
+pub async fn process_pdf_merge(
+    watcher_name: String,
+    file_name: String,
+    file_path: PathBuf,
+    rule: &PdfRule,
+    group: &str,
+    files: &[PathBuf],
+    output_folder: &str,
+    watch_folder: &str,
+    deps: &crate::processor::context::ProcessorDeps,
+    input_file_action: crate::config::global::InputFileAction,
+) {
+    if check_disk_space(output_folder, watch_folder, &deps.disk_config).await {
+        let msg = format!(
+            "Disk space low — pausing merge of {} until space is freed",
+            file_name
+        );
+        warn!("{}", msg);
+        deps.error_logger.log(&msg, &file_name, "pdf_merge");
+        let _ = deps.health_server.increment_error(&watcher_name);
+        let _ = deps
+            .health_server
+            .add_history(ConversionRecord {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                watcher: watcher_name.clone(),
+                file: file_name.clone(),
+                status: "error".to_string(),
+                output: String::new(),
+            })
+            .await;
+        return;
+    }
+
+    let output_folder_path = PathBuf::from(output_folder);
+    let ext = rule
+        .output_ext
+        .as_deref()
+        .unwrap_or(".pdf")
+        .trim_start_matches('.');
+    let output_path = match OutputNamer::generate_path(
+        &output_folder_path,
+        group,
+        rule.output_name.as_deref().unwrap_or("{base}_merged.{ext}"),
+        "pdf",
+        ext,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(
+                "generate_path failed for merge batch '{}': {}; aborting",
+                group, e
+            );
+            return;
+        }
+    };
+
+    let merge_files: Vec<PathBuf> = files.to_vec();
+    let extra_inputs: Vec<PathBuf> = merge_files
+        .iter()
+        .filter(|p| **p != file_path)
+        .cloned()
+        .collect();
+    let output_path_for_cleanup = output_path.clone();
+    super::runner::run_conversion(
+        deps,
+        watcher_name,
+        file_name,
+        file_path,
+        &output_path_for_cleanup,
+        input_file_action,
+        &extra_inputs,
+        "pdf_merge",
+        move || async move {
+            merge_pdf_files(&merge_files, &output_path).await?;
+            Ok(output_path.to_string_lossy().to_string())
+        },
+    )
+    .await;
+}
+
+async fn merge_pdf_files(files: &[PathBuf], output: &Path) -> Result<()> {
+    if files.is_empty() {
+        bail!("PDF merge batch has no input files");
+    }
+
+    let mut cmd = Command::new("qpdf");
+    cmd.kill_on_drop(true);
+    cmd.arg("--empty").arg("--pages");
+    for file in files {
+        cmd.arg(file.as_os_str());
+    }
+    cmd.arg("--").arg(output.as_os_str());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let output_result = cmd.output().await?;
+
+    if !output_result.status.success() {
+        let stderr = String::from_utf8_lossy(&output_result.stderr);
+        bail!("qpdf merge failed: {}", stderr);
+    }
+    Ok(())
 }
 
 async fn dispatch_pdf_mode(input: &Path, output: &Path, rule: &PdfRule) -> Result<()> {
@@ -366,7 +475,13 @@ async fn decrypt_pdf(input: &Path, output: &Path, password: &Option<String>) -> 
 }
 
 async fn merge_pdfs(_input_dir: &Path, _output: &Path) -> Result<()> {
-    bail!("PDF merge mode: place multiple PDFs in input folder")
+    // Batch merges are handled by the monitor's `<group><n>…<end>` protocol,
+    // which builds a single job with every file. Reaching this stub means the
+    // rule did not go through a `->merge/` subfolder.
+    bail!(
+        "PDF merge requires the batch protocol: place files named \
+         <group><n>[-...]<End>.pdf in a ->merge/ subfolder"
+    )
 }
 
 async fn pdf_to_images(input: &Path, output: &Path, resolution: Option<u32>) -> Result<()> {

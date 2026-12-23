@@ -103,6 +103,7 @@ pub async fn process_audio(
         file_path,
         &output_path_for_cleanup,
         input_file_action,
+        &[],
         "audio",
         move || async move {
             convert_audio(

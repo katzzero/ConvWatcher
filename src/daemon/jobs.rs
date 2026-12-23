@@ -12,13 +12,15 @@ use crate::processor::process_one;
 
 struct ProcessingGuard {
     files: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
-    path: PathBuf,
+    paths: Vec<PathBuf>,
 }
 
 impl Drop for ProcessingGuard {
     fn drop(&mut self) {
         if let Ok(mut files) = self.files.lock() {
-            files.remove(&self.path);
+            for path in &self.paths {
+                files.remove(path);
+            }
         }
     }
 }
@@ -37,15 +39,17 @@ pub async fn process_jobs(
         let d = deps.clone();
         let sem = semaphore.clone();
         let pf = processing_files.clone();
-        let file_path = job.file_path.clone();
+        // A merge job reserves every input; a normal job only its own file.
+        let paths = if job.related_paths.is_empty() {
+            vec![job.file_path.clone()]
+        } else {
+            job.related_paths.clone()
+        };
 
         tasks.spawn(async move {
-            // Removes the path from processing_files on every exit path,
+            // Removes the paths from processing_files on every exit path,
             // including panic or task abort.
-            let _processing_guard = ProcessingGuard {
-                files: pf,
-                path: file_path,
-            };
+            let _processing_guard = ProcessingGuard { files: pf, paths };
             let _permit = sem.acquire().await;
             process_one(d, job).await;
         });

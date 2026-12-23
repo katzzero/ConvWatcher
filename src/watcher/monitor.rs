@@ -12,7 +12,8 @@ use tokio::sync::{broadcast, mpsc};
 use crate::config::embedded::EmbeddedConfig;
 use crate::config::global::GlobalConfig;
 use crate::config::watch::{
-    AudioRule, CustomRule, DocumentRule, ImageRule, PdfRule, VideoRule, WatchConfig, WatchType,
+    AudioRule, CustomRule, DocumentRule, ImageRule, PdfMode, PdfRule, VideoRule, WatchConfig,
+    WatchType,
 };
 use crate::health::server::HealthServer;
 use crate::processor::job::{ConversionJob, MatchedRule};
@@ -139,6 +140,8 @@ pub async fn run_file_monitor(
     // Signatures of files already enqueued with `input_file_action: none`.
     // Without this, the file stays on disk and would be converted forever.
     let mut processed_files: HashMap<PathBuf, (u64, Option<SystemTime>)> = HashMap::new();
+    // In-progress `<group><n>…<end>` PDF merge batches, keyed by project letter.
+    let mut merge_batches: HashMap<String, MergeBatch> = HashMap::new();
 
     let (event_tx, mut event_rx) = mpsc::channel::<PathBuf>(100);
 
@@ -204,6 +207,7 @@ pub async fn run_file_monitor(
                     &watch_path,
                     &mut file_states,
                     &mut processed_files,
+                    &mut merge_batches,
                     stable_time,
                     &current_config,
                     &watcher_name_owned,
@@ -214,6 +218,11 @@ pub async fn run_file_monitor(
                     config_dir,
                 ).await;
 
+                prune_merge_batches(
+                    &mut merge_batches,
+                    Duration::from_secs(global_config.merge_timeout_s),
+                    &global_config.input_file_action,
+                );
                 cleanup_stale_entries(&mut file_states, stable_time);
             }
         }
@@ -249,6 +258,7 @@ async fn scan_directory(
     watch_dir: &Path,
     file_states: &mut HashMap<PathBuf, FileState>,
     processed_files: &mut HashMap<PathBuf, (u64, Option<SystemTime>)>,
+    merge_batches: &mut HashMap<String, MergeBatch>,
     stable_time: Duration,
     config: &WatchConfig,
     watcher_name: &str,
@@ -353,6 +363,32 @@ async fn scan_directory(
                     // Reset timer on size change (AGENTS.md contract)
                     file_states.insert(path.clone(), (Instant::now(), current_size));
                 } else if first_seen.elapsed() >= stable_time {
+                    // PDF merge batches do not become per-file jobs: the
+                    // aggregator waits for `<group><n>…<end>` and enqueues one
+                    // merge job with every file.
+                    if let Some(MatchedRule::Pdf(rule)) =
+                        find_matching_rule(&path, &config.watch_type)
+                    {
+                        if matches!(rule.mode, Some(PdfMode::Merge)) {
+                            handle_merge_file(
+                                &path,
+                                &file_name,
+                                &rule,
+                                config,
+                                watcher_name,
+                                tx,
+                                health_server,
+                                processing_files,
+                                merge_batches,
+                                processed_files,
+                                global_config,
+                            )
+                            .await;
+                            file_states.remove(&path);
+                            continue;
+                        }
+                    }
+
                     let already_processing = {
                         let mut pf = processing_files.lock().unwrap_or_else(|p| p.into_inner());
                         if pf.contains(&path) {
@@ -621,6 +657,223 @@ fn create_invalid_marker(config_path: &Path, manifest: &WatchConfig) {
     }
 }
 
+/// One member of a merge batch, with the signature needed to remember it
+/// across scans when `input_file_action: none` leaves it on disk.
+struct MergeMember {
+    path: PathBuf,
+    size: u64,
+    mtime: Option<SystemTime>,
+}
+
+/// Aggregated state for one project letter (`a`, `m`, …).
+#[derive(Default)]
+struct MergeBatch {
+    members: std::collections::BTreeMap<u32, MergeMember>,
+    end_index: Option<u32>,
+    first_seen: Option<Instant>,
+}
+
+/// Parse `<group letters><index digits>[-…][-End…].<ext>`.
+/// Returns `(group lowercased, index, is_end)`.
+fn parse_merge_name(file_name: &str) -> Option<(String, u32, bool)> {
+    let stem = Path::new(file_name).file_stem()?.to_str()?;
+    let group_len = stem.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+    if group_len == 0 {
+        return None;
+    }
+    let rest = &stem[group_len..];
+    let digits_len = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return None;
+    }
+    let index: u32 = rest[..digits_len].parse().ok()?;
+    if index == 0 {
+        return None;
+    }
+    let tail = &rest[digits_len..];
+    let is_end = tail
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|segment| segment.eq_ignore_ascii_case("end"));
+    Some((stem[..group_len].to_ascii_lowercase(), index, is_end))
+}
+
+/// Track one file of a merge batch and enqueue the merge job once the batch is
+/// complete (`1..=end` present, End file last in sequence order).
+#[allow(clippy::too_many_arguments)]
+async fn handle_merge_file(
+    path: &Path,
+    file_name: &str,
+    rule: &PdfRule,
+    config: &WatchConfig,
+    watcher_name: &str,
+    tx: &mpsc::Sender<ConversionJob>,
+    health_server: &Arc<HealthServer>,
+    processing_files: &Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    merge_batches: &mut HashMap<String, MergeBatch>,
+    processed_files: &mut HashMap<PathBuf, (u64, Option<SystemTime>)>,
+    global_config: &GlobalConfig,
+) {
+    // Reserved by an in-flight merge job: nothing to do.
+    if processing_files
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(path)
+    {
+        return;
+    }
+
+    let Some((group, index, is_end)) = parse_merge_name(file_name) else {
+        warn!(
+            "[merge] cannot parse '{}'; expected <group><n>[-...][-End].<ext>",
+            file_name
+        );
+        crate::utils::path::handle_input_file(path, &global_config.input_file_action, false);
+        return;
+    };
+
+    let metadata = match path.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            warn!("[merge] cannot stat {:?}: {}", path, e);
+            return;
+        }
+    };
+    let size = metadata.len();
+    let mtime = metadata.modified().ok();
+
+    let batch = merge_batches.entry(group.clone()).or_default();
+    batch.first_seen.get_or_insert_with(Instant::now);
+
+    if is_end && batch.end_index.is_some() {
+        warn!(
+            "[merge] batch '{}' already has an End file; marking '{}' as error",
+            group, file_name
+        );
+        crate::utils::path::handle_input_file(path, &global_config.input_file_action, false);
+        return;
+    }
+
+    if let Some(existing) = batch.members.get(&index) {
+        if existing.path == path {
+            // The same file seen again on a later scan: already aggregated.
+            return;
+        }
+        warn!(
+            "[merge] duplicate index {} in batch '{}'; marking '{}' as error",
+            index, group, file_name
+        );
+        crate::utils::path::handle_input_file(path, &global_config.input_file_action, false);
+        return;
+    }
+
+    batch.members.insert(
+        index,
+        MergeMember {
+            path: path.to_path_buf(),
+            size,
+            mtime,
+        },
+    );
+    if is_end {
+        batch.end_index = Some(index);
+    }
+
+    let Some(end) = batch.end_index else {
+        return;
+    };
+    let missing: Vec<u32> = (1..=end)
+        .filter(|i| !batch.members.contains_key(i))
+        .collect();
+    if !missing.is_empty() {
+        warn!(
+            "[merge] batch '{}' has End at {} but is missing {:?}; waiting (timeout applies)",
+            group, end, missing
+        );
+        return;
+    }
+
+    // Complete: build and enqueue a single merge job.
+    let files: Vec<PathBuf> = (1..=end).map(|i| batch.members[&i].path.clone()).collect();
+    let end_path = batch.members[&end].path.clone();
+    let job = ConversionJob {
+        watcher_name: watcher_name.to_string(),
+        file_name: file_name.to_string(),
+        file_path: end_path,
+        matched_rule: MatchedRule::PdfMerge {
+            rule: rule.clone(),
+            group: group.clone(),
+            files: files.clone(),
+        },
+        output_folder: config.output_folder.clone(),
+        watch_folder: config.watch_folder.clone(),
+        input_file_action: global_config.input_file_action.clone(),
+        related_paths: files.clone(),
+    };
+
+    {
+        let mut pf = processing_files.lock().unwrap_or_else(|p| p.into_inner());
+        for file in &files {
+            pf.insert(file.clone());
+        }
+    }
+
+    let _ = health_server.enqueue(watcher_name, file_name);
+    match tokio::time::timeout(Duration::from_secs(5), tx.send(job)).await {
+        Ok(Ok(_)) => {
+            // With `input_file_action: none` the inputs stay on disk: remember
+            // their signatures so the same batch is not merged again forever.
+            if matches!(
+                global_config.input_file_action,
+                crate::config::global::InputFileAction::None
+            ) {
+                for member in batch.members.values() {
+                    processed_files.insert(member.path.clone(), (member.size, member.mtime));
+                }
+            }
+            merge_batches.remove(&group);
+        }
+        Ok(Err(_)) | Err(_) => {
+            let _ = health_server.dequeue(watcher_name, file_name);
+            let mut pf = processing_files.lock().unwrap_or_else(|p| p.into_inner());
+            for file in &files {
+                pf.remove(file);
+            }
+            warn!(
+                "[merge] could not send merge job for batch '{}'; will retry",
+                group
+            );
+        }
+    }
+}
+
+/// Fail batches that never received their End file, so their inputs do not
+/// stay pending forever.
+fn prune_merge_batches(
+    merge_batches: &mut HashMap<String, MergeBatch>,
+    max_age: Duration,
+    input_file_action: &crate::config::global::InputFileAction,
+) {
+    let expired: Vec<String> = merge_batches
+        .iter()
+        .filter(|(_, batch)| batch.first_seen.is_some_and(|t| t.elapsed() > max_age))
+        .map(|(group, _)| group.clone())
+        .collect();
+
+    for group in expired {
+        if let Some(batch) = merge_batches.remove(&group) {
+            warn!(
+                "[merge] batch '{}' timed out after {:?}; marking {} file(s) as error",
+                group,
+                max_age,
+                batch.members.len()
+            );
+            for member in batch.members.values() {
+                crate::utils::path::handle_input_file(&member.path, input_file_action, false);
+            }
+        }
+    }
+}
+
 fn find_matching_rule(file_path: &Path, watch_type: &WatchType) -> Option<MatchedRule> {
     let file_ext = file_path
         .extension()
@@ -688,6 +941,7 @@ fn create_job(
         output_folder: watch_config.output_folder.clone(),
         watch_folder: watch_config.watch_folder.clone(),
         input_file_action,
+        related_paths: Vec::new(),
     })
 }
 
@@ -1383,6 +1637,35 @@ mod tests {
 
         // Cleanup
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn parse_merge_name_roundtrip() {
+        assert_eq!(
+            parse_merge_name("a1-foo.pdf"),
+            Some(("a".to_string(), 1, false))
+        );
+        assert_eq!(
+            parse_merge_name("a10.pdf"),
+            Some(("a".to_string(), 10, false))
+        );
+        assert_eq!(
+            parse_merge_name("m3-End.pdf"),
+            Some(("m".to_string(), 3, true))
+        );
+        assert_eq!(
+            parse_merge_name("M3-end-capa.pdf"),
+            Some(("m".to_string(), 3, true))
+        );
+        // "weekend" must not be read as an End marker.
+        assert_eq!(
+            parse_merge_name("a2-weekend.pdf"),
+            Some(("a".to_string(), 2, false))
+        );
+        // No digits, no group, or index 0 are not batch files.
+        assert_eq!(parse_merge_name("abc.pdf"), None);
+        assert_eq!(parse_merge_name("1-abc.pdf"), None);
+        assert_eq!(parse_merge_name("a0-End.pdf"), None);
     }
 }
 
