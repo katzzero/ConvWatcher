@@ -1,0 +1,28 @@
+version: 2
+updates:
+  # Rust crates (Cargo.toml / Cargo.lock). Security updates are also opened
+  # immediately; `cargo audit` remains a CI gate.
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # GitHub Actions used by the release workflow (pinned by commit SHA).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in the Dockerfile (rust:1.95-alpine, runtime alpine).
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
