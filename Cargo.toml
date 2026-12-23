@@ -1,6 +1,6 @@
 [package]
 name = "convwatcher"
-version = "0.9.11"
+version = "0.9.12"
 edition = "2021"
 description = "A daemon that watches folders and automatically converts files"
 license = "MIT"
