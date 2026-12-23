@@ -27,7 +27,7 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then \
     cargo build --release -j${CARGO_JOBS:-$(nproc)} --target "$T" && \
     cp target/"$T"/release/convwatcher /convwatcher
 
-FROM ubuntu:24.04 AS ffmpeg-builder-arm64
+FROM ubuntu:26.04 AS ffmpeg-builder-arm64
 
 ARG FFMPEG_JOBS
 
@@ -64,10 +64,10 @@ RUN git clone --depth 1 --branch jellyfin-mpp https://github.com/nyanmisaka/mpp.
     make install && \
     rm -rf /tmp/mpp
 
-# Supply-chain pin: nyanmisaka/ffmpeg-rockchip @ 7.1 -> 8b4385e985c0a50bf7d3f96cf3cb6d0b63c53e6c
-RUN git clone --depth 1 --branch 7.1 https://github.com/nyanmisaka/ffmpeg-rockchip.git /tmp/ffmpeg && \
-    cd /tmp/ffmpeg && git fetch --depth 1 origin 8b4385e985c0a50bf7d3f96cf3cb6d0b63c53e6c && \
-    git checkout 8b4385e985c0a50bf7d3f96cf3cb6d0b63c53e6c && \
+# Supply-chain pin: nyanmisaka/ffmpeg-rockchip @ 9.1 -> 9f4b3ed30399f2fb84579c4597482940638e0442
+RUN git clone --depth 1 --branch 9.1 https://github.com/nyanmisaka/ffmpeg-rockchip.git /tmp/ffmpeg && \
+    cd /tmp/ffmpeg && git fetch --depth 1 origin 9f4b3ed30399f2fb84579c4597482940638e0442 && \
+    git checkout 9f4b3ed30399f2fb84579c4597482940638e0442 && \
     ./configure \
         --prefix=/usr \
         --enable-gpl \
@@ -98,7 +98,7 @@ RUN git clone --depth 1 --branch 7.1 https://github.com/nyanmisaka/ffmpeg-rockch
     find /usr/lib/aarch64-linux-gnu/ -maxdepth 1 -name '*.so*' -type f -exec cp {} /so-export/ \; && \
     rm -rf /tmp/ffmpeg
 
-FROM ubuntu:24.04 AS runtime-arm64
+FROM ubuntu:26.04 AS runtime-arm64
 
 COPY --from=ffmpeg-builder-arm64 /so-export/*.so* /usr/lib/aarch64-linux-gnu/
 COPY --from=ffmpeg-builder-arm64 /usr/bin/ffmpeg /usr/bin/ffmpeg
@@ -121,7 +121,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get remove -y build-essential python3-dev && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
-FROM ubuntu:24.04 AS ffmpeg-builder-amd64
+FROM ubuntu:26.04 AS ffmpeg-builder-amd64
 
 ARG FFMPEG_JOBS
 
@@ -155,10 +155,10 @@ RUN git clone --depth 1 https://github.com/FFmpeg/nv-codec-headers.git /tmp/nv-c
     make install && \
     rm -rf /tmp/nv-codec-headers
 
-# Supply-chain pin: FFmpeg/FFmpeg @ n7.1 -> 507a51fbe9732f0f6f12f43ce12431e8faa834b7
-RUN git clone --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg && \
-    cd /tmp/ffmpeg && git fetch --depth 1 origin 507a51fbe9732f0f6f12f43ce12431e8faa834b7 && \
-    git checkout 507a51fbe9732f0f6f12f43ce12431e8faa834b7 && \
+# Supply-chain pin: FFmpeg/FFmpeg @ n9.1 -> 9d106a4c5a139fac2a62c349817017191217a9d8
+RUN git clone --depth 1 --branch n9.1 https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg && \
+    cd /tmp/ffmpeg && git fetch --depth 1 origin 9d106a4c5a139fac2a62c349817017191217a9d8 && \
+    git checkout 9d106a4c5a139fac2a62c349817017191217a9d8 && \
     ./configure \
         --prefix=/usr \
         --enable-gpl \
@@ -187,7 +187,7 @@ RUN git clone --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git /tmp/
     find /usr/lib/x86_64-linux-gnu/ -maxdepth 1 -name '*.so*' -type f -exec cp {} /so-export/ \; && \
     rm -rf /tmp/ffmpeg
 
-FROM ubuntu:24.04 AS runtime-amd64
+FROM ubuntu:26.04 AS runtime-amd64
 
 COPY --from=ffmpeg-builder-amd64 /so-export/*.so* /usr/lib/x86_64-linux-gnu/
 COPY --from=ffmpeg-builder-amd64 /usr/bin/ffmpeg /usr/bin/ffmpeg
