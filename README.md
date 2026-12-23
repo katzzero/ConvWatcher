@@ -1,8 +1,11 @@
 # ConvWatcher
 
+<img src="assets/banner.svg" alt="ConvWatcher: watch, convert, deliver" width="100%">
+
 [![Rust](https://img.shields.io/badge/rust-1.85+-orange.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-blue)](https://github.com/katzzero/ConvWatcher/pkgs/container/convwatcher)
+[![CI](https://github.com/katzzero/ConvWatcher/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/katzzero/ConvWatcher/actions/workflows/docker-publish.yml)
 
 A **daemon** that watches folders and automatically converts files based on YAML rules. Drop a file in, it comes out converted — no manual steps, no UI.
 
